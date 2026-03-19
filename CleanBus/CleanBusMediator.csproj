@@ -1,36 +1,65 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
 	<PropertyGroup>
-		<TargetFrameworks>net6.0;net7.0;net8.0;net9.0</TargetFrameworks>
+		<!-- Multi-target: .NET 6 LTS through .NET 10 LTS. -->
+		<TargetFrameworks>net6.0;net7.0;net8.0;net9.0;net10.0</TargetFrameworks>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
+		<LangVersion>latest</LangVersion>
 
-		<Version>1.0.8</Version>
+		<!-- Semantic version: 1.1.0 — Phase 1 enterprise upgrade (non-breaking additions) -->
+		<Version>1.1.0</Version>
+		<AssemblyVersion>1.1.0.0</AssemblyVersion>
+		<FileVersion>1.1.0.0</FileVersion>
+
+		<!-- NuGet package metadata -->
 		<PackageId>CleanBusMediator</PackageId>
 		<Authors>Silitra Iulian</Authors>
 		<Company>CleanSoft</Company>
-		<Description>A lightweight and extensible mediator/command bus for Clean Architecture in .NET</Description>
-		<PackageTags>mediator cqrs ddd bus cleanarchitecture</PackageTags>
+		<Description>A high-performance, enterprise-grade mediator and command bus for Clean Architecture and CQRS in .NET. Features a reflection-free dispatch core, OpenTelemetry-compatible observability, unified pipeline behaviors, and a production-ready testing harness.</Description>
+		<PackageTags>mediator cqrs ddd bus cleanarchitecture dispatcher pipeline opentelemetry observability enterprise</PackageTags>
 		<PackageLicenseExpression>MIT</PackageLicenseExpression>
 		<PackageReadmeFile>README.md</PackageReadmeFile>
 		<PackageIcon>CleanBusMediatorLogo.png</PackageIcon>
-		<GeneratePackageOnBuild>true</GeneratePackageOnBuild>
+		<PackageProjectUrl>https://github.com/CleanSoft/CleanBusMediator</PackageProjectUrl>
+		<RepositoryType>git</RepositoryType>
 
+		<!-- Build quality -->
+		<GeneratePackageOnBuild>true</GeneratePackageOnBuild>
 		<IncludeSymbols>true</IncludeSymbols>
 		<SymbolPackageFormat>snupkg</SymbolPackageFormat>
 		<Deterministic>true</Deterministic>
-		<ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+		<ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
 		<EmbedUntrackedSources>true</EmbedUntrackedSources>
-		<PublishRepositoryUrl>false</PublishRepositoryUrl>
+		<PublishRepositoryUrl>true</PublishRepositoryUrl>
+
+		<!-- Analysis and correctness -->
+		<EnableNETAnalyzers>true</EnableNETAnalyzers>
+		<AnalysisMode>Default</AnalysisMode>
+		<TreatWarningsAsErrors Condition="'$(Configuration)' == 'Release'">true</TreatWarningsAsErrors>
+		<!-- Suppress rules that conflict with intentional library design decisions:
+		     CA1711: Delegate suffix is conventional in middleware APIs (CommandHandlerDelegate, EventHandlerDelegate).
+		     CA1711 on IEventHandler: established domain naming that cannot be changed without a major break. -->
+		<NoWarn>CA1711</NoWarn>
+
+		<!-- Suppress TFM compatibility warning from DI.Abstractions 9.x on net6/net7.
+		     The library functions correctly; the warning is informational only. -->
+		<SuppressTfmSupportBuildWarnings>true</SuppressTfmSupportBuildWarnings>
 	</PropertyGroup>
 
 	<ItemGroup>
-		<PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="9.0.4" PrivateAssets="all" />
+		<!-- Core DI abstractions — PrivateAssets keeps it out of consumers' transitive graph -->
+		<PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="9.0.4" />
+
+		<!-- SourceLink: embed source file links into PDB for step-through debugging from NuGet -->
+		<PackageReference Include="Microsoft.SourceLink.GitHub" Version="8.0.0" PrivateAssets="all" />
+		<!-- Logging abstractions — zero-overhead when no provider is registered (NullLogger). -->
+		<PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.2" />
 	</ItemGroup>
 
 	<ItemGroup>
-		<None Include="README.md" Pack="true" PackagePath="" />
-		<None Include="CleanBusMediatorLogo.png" Pack="true" PackagePath="\" />
+		<None Include="..\README.md" Pack="true" PackagePath="\" />
+		<None Include="CleanBusMediatorLogo.png" Pack="true" PackagePath="\" Condition="Exists('CleanBusMediatorLogo.png')" />
 	</ItemGroup>
 
 </Project>

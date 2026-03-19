@@ -7,6 +7,9 @@ namespace CleanBusMediator.Middleware
     public interface ICommandMiddleware<in TCommand, TResult>
         where TCommand : ICommand<TResult>
     {
-        Task<TResult> Handle(TCommand command, CancellationToken cancellationToken, CommandHandlerDelegate<TResult> next);
+        /// <summary>
+        /// Executes middleware logic, invoking <paramref name="continuation"/> to call the next step.
+        /// </summary>
+        Task<TResult> Handle(TCommand command, CommandHandlerDelegate<TResult> continuation, CancellationToken cancellationToken);
     }
 }

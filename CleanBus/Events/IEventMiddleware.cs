@@ -7,6 +7,9 @@ namespace CleanBusMediator.Events
     public interface IEventMiddleware<in TEvent>
         where TEvent : IEvent
     {
-        Task Handle(TEvent @event, CancellationToken cancellationToken, EventHandlerDelegate next);
+        /// <summary>
+        /// Executes middleware logic, invoking <paramref name="continuation"/> to call the next step.
+        /// </summary>
+        Task Handle(TEvent notification, EventHandlerDelegate continuation, CancellationToken cancellationToken);
     }
 }

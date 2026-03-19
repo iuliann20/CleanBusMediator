@@ -1,0 +1,11 @@
+global using Xunit;
+global using FluentAssertions;
+global using System;
+global using System.Collections.Generic;
+global using System.Linq;
+global using System.Threading;
+global using System.Threading.Tasks;
+global using CleanBusMediator.Tests.Helpers;
+global using CleanBusMediator.DependencyInjection;
+global using CleanBusMediator.Publishing;
+global using Microsoft.Extensions.DependencyInjection;

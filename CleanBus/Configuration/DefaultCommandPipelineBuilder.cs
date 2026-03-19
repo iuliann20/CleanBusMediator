@@ -14,9 +14,9 @@ namespace CleanBusMediator.Configuration
         public IEnumerable<object> Build(Type commandType, Type resultType)
         {
             var middlewareType = typeof(ICommandMiddleware<,>).MakeGenericType(commandType, resultType);
-            var middlewares = (IEnumerable<object>)_serviceProvider.GetService(
-                typeof(IEnumerable<>).MakeGenericType(middlewareType)) ?? Enumerable.Empty<object>();
-            return middlewares;
+            var collectionType = typeof(IEnumerable<>).MakeGenericType(middlewareType);
+            return _serviceProvider.GetService(collectionType) as IEnumerable<object>
+                ?? Enumerable.Empty<object>();
         }
     }
 

@@ -1,15 +1,18 @@
-# 🚍 CleanBusMediator
+# CleanBusMediator
 
-**CleanBusMediator** is a modern, modular, and extensible **Command Bus / Mediator framework** for .NET.  
-It promotes a clean separation of responsibilities through Commands, Events, Streaming, Middleware Pipelines, Exception Handling, and more — all with full support for dependency injection and testability.
+A lightweight, enterprise-grade **Command Bus / Mediator** for .NET — built for Clean Architecture and CQRS.
 
-> Think of it as your lightweight, powerful message dispatcher — without the magic.
+- Zero overhead when disabled (OpenTelemetry, logging)
+- No runtime reflection in hot paths — handlers cached on first use
+- Full pipeline behaviours for commands, events, and streams
+- Structured logging via `Microsoft.Extensions.Logging`
+- OpenTelemetry-compatible `ActivitySource` and `Meter`
+- A first-class testing story with `FakeDispatcher` and `TestDispatcher`
+- Targets **net6.0 · net7.0 · net8.0 · net9.0 · net10.0**
 
 ---
 
-## 📦 Installation
-
-Coming soon to NuGet:
+## Installation
 
 ```bash
 dotnet add package CleanBusMediator
@@ -17,322 +20,383 @@ dotnet add package CleanBusMediator
 
 ---
 
-## 🔧 Quick Setup
-
-### 1. Register CleanBusMediator in your DI container
-
-CleanBusMediator supports multiple registration styles:
-
-#### ➤ Standard (recommended for most apps)
+## Quick Setup
 
 ```csharp
-builder.Services.CleanBusMediator(typeof(CreateUserHandler).Assembly);
-```
-
-This scans the specified assembly for:
-
-- Command handlers
-- Event handlers
-- Stream handlers
-- Middlewares
-- Exception handlers
-- Pre-/Post-processors
-
----
-
-#### ➤ Fluent configuration (advanced)
-
-```csharp
-builder.Services.CleanBusMediator(config =>
+// Program.cs / Startup.cs
+builder.Services.AddCleanBusMediator(cfg =>
 {
-    config.RegisterFromAssembly(typeof(CreateUserHandler).Assembly);
-
-    // Optional: add your own middleware behaviors
-    config.AddMiddleware(typeof(ResultValidationMiddleware<,>));
-    config.AddMiddleware(typeof(MyCustomLoggingBehavior<,>));
+    cfg.RegisterServicesFromAssembly(typeof(CreateOrderHandler).Assembly);
 });
 ```
 
----
-
-#### ➤ From Type (shorthand)
-
-```csharp
-builder.Services.CleanBusMediator(typeof(CreateUserHandler));
-```
-
----
-
-#### ➤ Fallback: auto-discover all assemblies (use with caution)
-
-```csharp
-builder.Services.CleanBusMediator();
-```
-
-> ⚠️ This will scan all loaded assemblies in `AppDomain.CurrentDomain`.  
-Use only in small apps, tests, or single-project setups.
+The scanner auto-discovers:
+- `ICommandHandler<TCommand, TResult>`
+- `IEventHandler<TEvent>`
+- `IStreamCommandHandler<TCommand, TResult>`
+- `ICommandExceptionHandler<TCommand, TResult>`
+- `ICommandPreProcessor<TCommand>`
+- `ICommandPostProcessor<TCommand, TResult>`
 
 ---
 
-## ✉️ Send Commands
+## Commands
 
-### Define a command
+Define a command (or a query — see below):
 
 ```csharp
-public class PingCommand : ICommand<string> { }
+public record CreateOrderCommand(Guid CustomerId, decimal Total) : ICommand<Guid>;
 ```
 
-### Handle the command
+Handle it:
 
 ```csharp
-public class PingHandler : ICommandHandler<PingCommand, string>
+public class CreateOrderHandler : ICommandHandler<CreateOrderCommand, Guid>
 {
-    public Task<string> Handle(PingCommand command, CancellationToken cancellationToken)
-        => Task.FromResult("Pong!");
+    public Task<Guid> Handle(CreateOrderCommand command, CancellationToken ct)
+    {
+        var id = Guid.NewGuid();
+        // ... persist order ...
+        return Task.FromResult(id);
+    }
 }
 ```
 
-### Dispatch it
+Dispatch:
 
 ```csharp
-var result = await dispatcher.Send(new PingCommand());
-// result: "Pong!"
+var orderId = await dispatcher.Send(new CreateOrderCommand(customerId, 99.99m));
 ```
 
 ---
 
-## 📢 Publish Events
+## Queries
 
-### Define an event
+`IQuery<TResult>` is a semantic marker identical in behaviour to `ICommand<TResult>` but signals read-intent:
 
 ```csharp
-public class OrderPlaced : IEvent
+public record GetOrderQuery(Guid OrderId) : IQuery<OrderDto>;
+
+public class GetOrderHandler : ICommandHandler<GetOrderQuery, OrderDto>
 {
-    public Guid OrderId { get; set; }
+    public Task<OrderDto> Handle(GetOrderQuery query, CancellationToken ct)
+        => _repo.FindAsync(query.OrderId, ct);
 }
+
+var dto = await dispatcher.Send(new GetOrderQuery(orderId));
 ```
 
-### Handle the event
+---
+
+## Events
 
 ```csharp
+public record OrderPlaced(Guid OrderId) : IEvent;
+
 public class SendConfirmationEmail : IEventHandler<OrderPlaced>
 {
-    public Task Handle(OrderPlaced notification, CancellationToken cancellationToken)
+    public Task Handle(OrderPlaced notification, CancellationToken ct)
     {
-        Console.WriteLine($"Email sent for order {notification.OrderId}");
+        // send email ...
         return Task.CompletedTask;
     }
 }
-```
 
-### Publish it
-
-```csharp
-await dispatcher.Publish(new OrderPlaced { OrderId = Guid.NewGuid() });
+await dispatcher.Publish(new OrderPlaced(orderId));          // sequential
+await dispatcher.PublishParallel(sp, new OrderPlaced(orderId)); // parallel extension
 ```
 
 ---
 
-## 🌀 Streaming Commands
-
-### Define a stream command
+## Streaming
 
 ```csharp
-public class StreamNumbers : IStreamCommand<int>
+public record ExportRows(int BatchSize) : IStreamCommand<Row>;
+
+public class ExportRowsHandler : IStreamCommandHandler<ExportRows, Row>
 {
-    public int Count { get; set; }
+    public async IAsyncEnumerable<Row> Handle(ExportRows cmd,
+        [EnumeratorCancellation] CancellationToken ct)
+    {
+        await foreach (var row in _db.ReadRowsAsync(cmd.BatchSize, ct))
+            yield return row;
+    }
 }
+
+await foreach (var row in dispatcher.Stream(new ExportRows(500), ct))
+    await sink.WriteAsync(row, ct);
 ```
 
-### Handle it
+---
+
+## Pipeline Behaviours
+
+`IDispatchBehavior<TRequest, TResponse>` works across **all** command and query types.  
+Register outermost-first:
 
 ```csharp
-public class StreamNumbersHandler : IStreamCommandHandler<StreamNumbers, int>
+builder.Services.AddCleanBusMediator(cfg =>
 {
-    public async IAsyncEnumerable<int> Handle(StreamNumbers command, CancellationToken cancellationToken)
+    cfg.RegisterServicesFromAssembly(typeof(CreateOrderHandler).Assembly);
+    cfg.AddBehavior(typeof(LoggingBehavior<,>));      // outermost
+    cfg.AddBehavior(typeof(ValidationBehavior<,>));   // next
+});
+```
+
+Implement:
+
+```csharp
+public class LoggingBehavior<TRequest, TResponse> : IDispatchBehavior<TRequest, TResponse>
+{
+    private readonly ILogger<LoggingBehavior<TRequest, TResponse>> _logger;
+
+    public LoggingBehavior(ILogger<LoggingBehavior<TRequest, TResponse>> logger)
+        => _logger = logger;
+
+    public async Task<TResponse> Handle(
+        TRequest request,
+        DispatchDelegate<TResponse> continuation,
+        CancellationToken ct)
     {
-        for (int i = 0; i < command.Count; i++)
-        {
-            yield return i;
-            await Task.Delay(100);
-        }
+        _logger.LogInformation("Handling {Request}", typeof(TRequest).Name);
+        var response = await continuation().ConfigureAwait(false);
+        _logger.LogInformation("Handled {Request}", typeof(TRequest).Name);
+        return response;
     }
 }
 ```
 
-### Consume the stream
+---
+
+## Stream Behaviours
+
+`IStreamDispatchBehavior<TRequest, TResponse>` mirrors dispatch behaviours for streaming:
 
 ```csharp
-await foreach (var number in dispatcher.Stream(new StreamNumbers { Count = 5 }))
+public class StreamLoggingBehavior<TRequest, TResponse>
+    : IStreamDispatchBehavior<TRequest, TResponse>
 {
-    Console.WriteLine(number);
+    public async IAsyncEnumerable<TResponse> Handle(
+        TRequest request,
+        StreamDispatchDelegate<TResponse> continuation,
+        [EnumeratorCancellation] CancellationToken ct)
+    {
+        Console.WriteLine($"Stream starting: {typeof(TRequest).Name}");
+        await foreach (var item in continuation().WithCancellation(ct))
+            yield return item;
+        Console.WriteLine($"Stream complete: {typeof(TRequest).Name}");
+    }
 }
+
+// Registration:
+cfg.AddStreamBehavior(typeof(StreamLoggingBehavior<,>));
 ```
 
 ---
 
-## 🧩 Middleware Support
+## Low-level Middleware (per-command)
 
-### Define a middleware
+For targeted cross-cutting concerns on specific command shapes, use `ICommandMiddleware<TCommand, TResult>`:
 
 ```csharp
-public class LoggingMiddleware<TCommand, TResult> : ICommandMiddleware<TCommand, TResult>
+public class AuditMiddleware<TCommand, TResult> : ICommandMiddleware<TCommand, TResult>
     where TCommand : ICommand<TResult>
 {
-    public async Task<TResult> Handle(TCommand command, CancellationToken cancellationToken, CommandHandlerDelegate<TResult> next)
+    public async Task<TResult> Handle(TCommand command,
+        CommandHandlerDelegate<TResult> next, CancellationToken ct)
     {
-        Console.WriteLine($"[Start] {typeof(TCommand).Name}");
-        var result = await next();
-        Console.WriteLine($"[End] {typeof(TCommand).Name}");
+        // ... audit before ...
+        var result = await next().ConfigureAwait(false);
+        // ... audit after ...
         return result;
     }
 }
-```
 
-Registered automatically if in the scanned assembly.
-
----
-
-## 🛡️ Exception Handling
-
-### Define an exception handler
-
-```csharp
-public class PingExceptionHandler : ICommandExceptionHandler<PingCommand, string>
-{
-    public Task<string> Handle(PingCommand command, Exception exception, CancellationToken cancellationToken)
-    {
-        return Task.FromResult("Recovered from error");
-    }
-}
+cfg.AddMiddleware(typeof(AuditMiddleware<,>));
 ```
 
 ---
 
-## 🧪 Pre- and Post-Processors
-
-### Pre-processor
+## Event Middleware
 
 ```csharp
-public class ValidatePing : ICommandPreProcessor<PingCommand>
-{
-    public Task Process(PingCommand command, CancellationToken cancellationToken)
-    {
-        Console.WriteLine("Pre-processing PingCommand");
-        return Task.CompletedTask;
-    }
-}
-```
-
-### Post-processor
-
-```csharp
-public class LogPingResult : ICommandPostProcessor<PingCommand, string>
-{
-    public Task Process(PingCommand command, string result, CancellationToken cancellationToken)
-    {
-        Console.WriteLine($"Post-processing result: {result}");
-        return Task.CompletedTask;
-    }
-}
-```
-
----
-
-## 🌍 Event Middleware
-
-```csharp
-public class EventLoggingMiddleware<TEvent> : IEventMiddleware<TEvent>
+public class EventTracingMiddleware<TEvent> : IEventMiddleware<TEvent>
     where TEvent : IEvent
 {
-    public async Task Handle(TEvent @event, CancellationToken cancellationToken, EventHandlerDelegate next)
+    public async Task Handle(TEvent notification, EventHandlerDelegate next, CancellationToken ct)
     {
-        Console.WriteLine($"[Event Start] {@event.GetType().Name}");
-        await next();
-        Console.WriteLine($"[Event End] {@event.GetType().Name}");
+        using var activity = CleanBusDiagnostics.ActivitySource
+            .StartActivity($"Event/{typeof(TEvent).Name}");
+        await next().ConfigureAwait(false);
+    }
+}
+
+cfg.AddEventMiddleware(typeof(EventTracingMiddleware<>));
+```
+
+---
+
+## Exception Handlers
+
+Per-command exception recovery — scanned automatically:
+
+```csharp
+public class CreateOrderExceptionHandler
+    : ICommandExceptionHandler<CreateOrderCommand, Guid>
+{
+    public Task<Guid> Handle(CreateOrderCommand command, Exception ex, CancellationToken ct)
+    {
+        // compensate / log / return fallback
+        return Task.FromResult(Guid.Empty);
     }
 }
 ```
 
 ---
 
-## ⚡ Parallel Event Publishing
-
-Optional: run event handlers in parallel
+## Pre / Post Processors
 
 ```csharp
-await dispatcher.PublishParallel(new OrderPlaced { OrderId = Guid.NewGuid() });
+// Runs before the handler
+public class ValidateOrderPre : ICommandPreProcessor<CreateOrderCommand>
+{
+    public Task Process(CreateOrderCommand command, CancellationToken ct)
+    {
+        if (command.Total <= 0)
+            throw new ValidationException("Total must be positive.");
+        return Task.CompletedTask;
+    }
+}
+
+// Runs after the handler
+public class PublishDomainEventPost
+    : ICommandPostProcessor<CreateOrderCommand, Guid>
+{
+    public Task Process(CreateOrderCommand command, Guid result, CancellationToken ct)
+    {
+        // enqueue domain event ...
+        return Task.CompletedTask;
+    }
+}
 ```
 
 ---
 
-## 🧪 Testing Support
+## Observability
 
-### Fake Dispatcher
+### Structured Logging
 
-```csharp
-var dispatcher = new FakeDispatcher
-{
-    SendHandler = cmd => "FakeResult"
-};
+`ILogger<Dispatcher>` is used internally. If your host calls `AddLogging()`, you get structured log
+entries automatically. The library registers `NullLogger<>` as fallback — zero overhead when no
+logging provider is configured.
 
-var result = await dispatcher.Send(new PingCommand());
+```
+[DBG] Dispatching command CreateOrderCommand
+[DBG] Dispatched command CreateOrderCommand in 1.4ms
+[ERR] Command CreateOrderCommand failed with InvalidOperationException
 ```
 
-### Test Dispatcher (manual handler registration)
+### OpenTelemetry
+
+```csharp
+// Add to your OTEL setup:
+using var tracerProvider = Sdk.CreateTracerProviderBuilder()
+    .AddSource(CleanBusDiagnostics.ActivitySourceName)   // "CleanBusMediator"
+    .AddConsoleExporter()
+    .Build();
+
+using var meterProvider = Sdk.CreateMeterProviderBuilder()
+    .AddMeter(CleanBusDiagnostics.MeterName)             // "CleanBusMediator"
+    .AddConsoleExporter()
+    .Build();
+```
+
+`CleanBusDiagnostics.ActivitySource` and `CleanBusDiagnostics.Meter` have zero overhead when no
+listener is attached.
+
+---
+
+## Startup Validation
+
+By default, registering two handlers for the same command throws at startup:
+
+```
+InvalidOperationException: Duplicate handler detected for 'ICommandHandler<CreateOrderCommand, Guid>'.
+Found both 'CreateOrderHandler' and 'LegacyOrderHandler'.
+```
+
+Opt out when intentional:
+
+```csharp
+cfg.AllowDuplicateHandlers();
+```
+
+---
+
+## Configuration Reference
+
+| Extension method | Purpose |
+|---|---|
+| `cfg.RegisterServicesFromAssembly(asm)` | Auto-discover handlers in assembly |
+| `cfg.AddBehavior(typeof(MyBehavior<,>))` | Add `IDispatchBehavior<,>` (outermost-first) |
+| `cfg.AddStreamBehavior(typeof(MyBehavior<,>))` | Add `IStreamDispatchBehavior<,>` |
+| `cfg.AddMiddleware(typeof(MyMiddleware<,>))` | Add `ICommandMiddleware<,>` |
+| `cfg.AddEventMiddleware(typeof(MyMiddleware<>))` | Add `IEventMiddleware<>` |
+| `cfg.WithHandlerLifetime(ServiceLifetime.Scoped)` | Override handler DI lifetime |
+| `cfg.AllowDuplicateHandlers()` | Disable duplicate-handler detection |
+
+---
+
+## Testing
+
+### FakeDispatcher — fluent setup for unit tests
+
+```csharp
+var fake = new FakeDispatcher();
+
+// Setup responses
+fake.Setup<CreateOrderCommand, Guid>(cmd => Guid.NewGuid());
+fake.SetupThrows<CreateOrderCommand, Guid>(new Exception("db down"));
+fake.SetupStream<ExportRows, Row>(cmd => AsyncEnumerable.Empty<Row>());
+
+// Inject and exercise the SUT
+var sut = new OrderService(fake);
+await sut.PlaceOrder(new OrderRequest(...));
+
+// Assert
+fake.WasSent<CreateOrderCommand>().Should().BeTrue();
+fake.SendCount<CreateOrderCommand>().Should().Be(1);
+fake.LastSent<CreateOrderCommand>()!.CustomerId.Should().Be(expectedId);
+fake.WasPublished<OrderPlaced>().Should().BeTrue();
+fake.Reset(); // clear all recorded calls
+```
+
+### TestDispatcher — integration testing with real handlers
 
 ```csharp
 var testDispatcher = new TestDispatcher();
-testDispatcher.RegisterHandler(new PingHandler());
+testDispatcher.RegisterHandler(new CreateOrderHandler(fakeRepo));
 
-var result = await testDispatcher.Send(new PingCommand());
+var id = await testDispatcher.Send(new CreateOrderCommand(customerId, 99.99m));
+id.Should().NotBeEmpty();
 ```
 
 ---
 
-## 🔁 Retry Policies
+## Migration from 1.0.x
 
-Custom retry logic per command:
-
-```csharp
-public class SimpleRetryPolicyProvider : IRetryPolicyProvider
-{
-    public AsyncPolicy<TResult>? GetPolicy<TCommand, TResult>()
-        where TCommand : ICommand<TResult>
-    {
-        return Policy<TResult>
-            .Handle<Exception>()
-            .WaitAndRetryAsync(3, retry => TimeSpan.FromMilliseconds(200));
-    }
-}
-```
-
-Used automatically via `RetryMiddlewareFactory<,>` if registered.
+| 1.0.x pattern | 1.1+ pattern |
+|---|---|
+| `IPipelineBehavior<,>` | `IDispatchBehavior<TRequest, TResponse>` |
+| `RequestHandlerDelegate<T>` | `DispatchDelegate<TResponse>` |
+| No query interface | `IQuery<TResult>` (semantic marker) |
+| No stream pipeline | `IStreamDispatchBehavior<TRequest, TResponse>` |
+| No structured logging | Built-in via `ILogger<Dispatcher>` |
+| No OpenTelemetry | `CleanBusDiagnostics.ActivitySource` / `.Meter` |
+| `FakeDispatcher { SendHandler = ... }` | `fake.Setup<TCmd, TResult>(handler)` |
 
 ---
 
-## 🧠 Scoped Pipeline Builder
+## License
 
-Need different middlewares per request? Use `ScopedCommandPipelineBuilder`:
-
-```csharp
-var scopedDispatcher = new Dispatcher(
-    type => scopedProvider.GetRequiredService(type),
-    new ScopedCommandPipelineBuilder(scopedProvider, defaultPipeline)
-);
-```
-
----
-
-## 🧰 Built-in Middleware Available
-
-- ✅ `LoggingMiddleware`
-- ✅ `ValidationMiddleware` (via `IValidator<>`)
-- ✅ `CachingMiddleware` (for `ICachableCommand`)
-- ✅ `RetryMiddleware` (via `IRetryPolicyProvider`)
-
----
-
-## 🧾 License
-
-Licensed under the MIT License.
+MIT — see [LICENSE](../LICENSE).
