@@ -7,10 +7,10 @@
 		<Nullable>enable</Nullable>
 		<LangVersion>latest</LangVersion>
 
-		<!-- Semantic version: 1.1.0 — Phase 1 enterprise upgrade (non-breaking additions) -->
-		<Version>1.1.0</Version>
-		<AssemblyVersion>1.1.0.0</AssemblyVersion>
-		<FileVersion>1.1.0.0</FileVersion>
+		<!-- Semantic version: 2.0.0 — Phase 2 enterprise upgrade -->
+		<Version>2.0.0</Version>
+		<AssemblyVersion>2.0.0.0</AssemblyVersion>
+		<FileVersion>2.0.0.0</FileVersion>
 
 		<!-- NuGet package metadata -->
 		<PackageId>CleanBusMediator</PackageId>
